@@ -496,8 +496,10 @@ void setupWindowEventControllers(GtkWindow *window, GtkWidget *webview, uintptr_
     g_signal_connect(click_gesture, "pressed", G_CALLBACK(handleButtonPressed), (gpointer)winID);
     g_signal_connect(click_gesture, "released", G_CALLBACK(handleButtonReleased), (gpointer)winID);
 
-    // Key controller for webview
+    // Key controller for webview. Capture phase, so it sees a key before
+    // WebKit's own controller does and can consume one a binding claims.
     GtkEventController *key_controller = gtk_event_controller_key_new();
+    gtk_event_controller_set_propagation_phase(key_controller, GTK_PHASE_CAPTURE);
     gtk_widget_add_controller(webview, key_controller);
     g_signal_connect(key_controller, "key-pressed", G_CALLBACK(handleKeyPressed), (gpointer)winID);
 }

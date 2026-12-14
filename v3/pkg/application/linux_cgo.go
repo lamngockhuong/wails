@@ -1714,15 +1714,38 @@ func handleKeyPressed(controller *C.GtkEventControllerKey, keyval C.guint, keyco
 		acc.Modifiers = append(acc.Modifiers, SuperKey)
 	}
 
-	keyString, ok := VirtualKeyCodes[uint(keyval)]
-	if !ok {
+	// Digits and punctuation (0, =, -, +) are not in VirtualKeyCodes: name
+	// them by their character, as parseKey stores them.
+	var candidates []string
+	if keyString, ok := VirtualKeyCodes[uint(keyval)]; ok {
+		acc.Key = keyString
+		candidates = []string{acc.String()}
+	} else if keyString, ok := printableKeyName(uint(keyval)); ok {
+		candidates = printableAcceleratorCandidates(acc.Modifiers, keyString)
+	} else {
 		return C.gboolean(0)
 	}
-	acc.Key = keyString
+
+	// A key a binding or menu item claims is consumed, as on Windows: without
+	// this the webview also received it (F11 toggled full screen and reached
+	// the page). The event is still queued so the binding runs on its own
+	// goroutine.
+	var window *WebviewWindow
+	globalApplication.windowsLock.RLock()
+	if w, ok := globalApplication.windows[windowID].(*WebviewWindow); ok {
+		window = w
+	}
+	globalApplication.windowsLock.RUnlock()
+	for _, candidate := range candidates {
+		if window != nil && window.claimsKeyBinding(candidate) {
+			windowKeyEvents <- &windowKeyEvent{windowId: windowID, acceleratorString: candidate}
+			return C.gboolean(1)
+		}
+	}
 
 	windowKeyEvents <- &windowKeyEvent{
 		windowId:          windowID,
-		acceleratorString: acc.String(),
+		acceleratorString: candidates[0],
 	}
 
 	return C.gboolean(0)

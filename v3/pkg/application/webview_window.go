@@ -1965,6 +1965,13 @@ func (w *WebviewWindow) boundOwnKey(accelerator string) bool {
 	return menu || own
 }
 
+// claimsKeyBinding reports whether processKeyBinding would run something for
+// acceleratorString, without running it, so a platform that queues key events
+// can tell the webview the key is taken (Linux GTK4).
+func (w *WebviewWindow) claimsKeyBinding(acceleratorString string) bool {
+	return w.boundOwnKey(acceleratorString) || globalApplication.KeyBinding.bound(acceleratorString, w)
+}
+
 func (w *WebviewWindow) HandleKeyEvent(acceleratorString string) {
 	if w.impl == nil || w.isDestroyed() {
 		return
