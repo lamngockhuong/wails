@@ -1729,13 +1729,16 @@ func handleKeyPressed(controller *C.GtkEventControllerKey, keyval C.guint, keyco
 	// A key a binding or menu item claims is consumed, as on Windows: without
 	// this the webview also received it (F11 toggled full screen and reached
 	// the page). The event is still queued so the binding runs on its own
-	// goroutine.
+	// goroutine. This runs on the GTK thread, which must never wait for the
+	// windows lock (WindowManager.Add holds it while window callbacks run):
+	// when it is taken, the key is not consumed, as before.
 	var window *WebviewWindow
-	globalApplication.windowsLock.RLock()
-	if w, ok := globalApplication.windows[windowID].(*WebviewWindow); ok {
-		window = w
+	if globalApplication.windowsLock.TryRLock() {
+		if w, ok := globalApplication.windows[windowID].(*WebviewWindow); ok {
+			window = w
+		}
+		globalApplication.windowsLock.RUnlock()
 	}
-	globalApplication.windowsLock.RUnlock()
 	for _, candidate := range candidates {
 		if window != nil && window.claimsKeyBinding(candidate) {
 			windowKeyEvents <- &windowKeyEvent{windowId: windowID, acceleratorString: candidate}
