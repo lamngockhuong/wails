@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"sync/atomic"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"github.com/wailsapp/wails/v3/pkg/w32"
@@ -65,6 +66,10 @@ type Win32Menu struct {
 	// See requestUpdate.
 	updatePending atomic.Bool
 	destroyed     bool
+
+	// isTray marks the system tray's menu: only it writes the "tray" log
+	// lines, which say why a tray menu did not open.
+	isTray bool
 
 	// bitmaps tracks HBITMAP handles allocated by SetMenuIcons during
 	// buildMenu so they can be released when the menu is rebuilt or
@@ -336,6 +341,9 @@ func (p *Win32Menu) ShowAt(x int, y int) {
 	// Prevent concurrent menu displays - TrackPopupMenuEx is blocking and
 	// calling it while another popup is showing causes "TrackPopupMenu failed"
 	if !p.isShowing.CompareAndSwap(false, true) {
+		if p.isTray {
+			globalApplication.warnAttrs("tray menu not shown: one is still showing")
+		}
 		return
 	}
 	defer func() {
@@ -349,7 +357,10 @@ func (p *Win32Menu) ShowAt(x int, y int) {
 		}
 	}()
 
-	w32.SetForegroundWindow(p.parent)
+	foreground := w32.SetForegroundWindow(p.parent) != 0
+	if p.isTray {
+		globalApplication.debug("tray menu foreground", "ok", foreground)
+	}
 
 	if p.onMenuOpen != nil {
 		p.onMenuOpen()
@@ -381,11 +392,22 @@ func (p *Win32Menu) ShowAt(x int, y int) {
 		}
 	}
 
-	if !w32.TrackPopupMenuEx(p.menu, menuFlags, int32(x), int32(y), p.parent, nil) {
+	start := time.Now()
+	tracked, lastError := w32.TrackPopupMenuExError(p.menu, menuFlags, int32(x), int32(y), p.parent, nil)
+	if !tracked {
 		// TrackPopupMenuEx can fail if called during menu transitions or rapid clicks.
 		// This is not fatal - just skip this menu display attempt.
-		globalApplication.debug("TrackPopupMenu failed - menu may already be showing")
+		if p.isTray {
+			globalApplication.warnAttrs("tray menu: TrackPopupMenuEx failed", "error", lastError)
+		} else {
+			globalApplication.debug("TrackPopupMenu failed - menu may already be showing")
+		}
 		return
+	}
+	if p.isTray {
+		// A chosen row's WM_COMMAND is already posted: "tray menu command"
+		// follows this line when one came back.
+		globalApplication.debug("tray menu closed", "ms", time.Since(start).Milliseconds())
 	}
 
 	if p.onMenuClose != nil {
@@ -414,6 +436,9 @@ func (p *Win32Menu) ShowAtCursor() {
 
 func (p *Win32Menu) ProcessCommand(cmdMsgID int) bool {
 	item := p.menuMapping[cmdMsgID]
+	if p.isTray {
+		globalApplication.debug("tray menu command", "known", item != nil)
+	}
 	if item == nil {
 		return false
 	}

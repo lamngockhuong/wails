@@ -51,6 +51,7 @@ func (s *windowsSystemTray) releaseIcon(handle w32.HICON, owned bool, keep ...w3
 
 func (s *windowsSystemTray) openMenu() {
 	if s.menu == nil {
+		globalApplication.debug("tray menu not shown: no menu")
 		return
 	}
 	// Get the system tray bounds
@@ -59,13 +60,21 @@ func (s *windowsSystemTray) openMenu() {
 		// Shell_NotifyIconGetRect can fail while the icon lives in the
 		// overflow flyout; fall back to the cursor instead of dropping
 		// the menu silently.
-		if x, y, ok := w32.GetCursorPos(); ok {
-			s.menu.ShowAt(x, y)
+		if err == nil {
+			err = errors.New("no tray bounds")
 		}
+		x, y, ok := w32.GetCursorPos()
+		if !ok {
+			globalApplication.warnAttrs("tray menu: no position", "error", err)
+			return
+		}
+		globalApplication.debug("tray menu position", "source", "cursor", "error", err)
+		s.menu.ShowAt(x, y)
 		return
 	}
 
 	// Show the menu at the tray bounds
+	globalApplication.debug("tray menu position", "source", "icon")
 	s.menu.ShowAt(trayBounds.X, trayBounds.Y)
 }
 
@@ -460,6 +469,9 @@ func (s *windowsSystemTray) wndProc(msg uint32, wParam, lParam uintptr) uintptr 
 	switch msg {
 	case wmUserSystray:
 		msg := lParam & 0xffff
+		if msg != w32.WM_MOUSEMOVE {
+			globalApplication.debug("tray event", "event", fmt.Sprintf("0x%x", msg))
+		}
 		switch msg {
 		case w32.WM_LBUTTONUP:
 			if s.parent.clickHandler != nil {
@@ -471,6 +483,8 @@ func (s *windowsSystemTray) wndProc(msg uint32, wParam, lParam uintptr) uintptr 
 			// the tray menu never opens on Windows.
 			if s.parent.rightClickHandler != nil {
 				s.parent.rightClickHandler()
+			} else {
+				globalApplication.debug("tray menu not shown: no right click handler")
 			}
 		case w32.WM_LBUTTONDBLCLK:
 			if s.parent.doubleClickHandler != nil {
@@ -517,6 +531,7 @@ func (s *windowsSystemTray) updateMenu(menu *Menu) {
 	}
 	s.menu = NewPopupMenu(s.hwnd, menu)
 	s.menu.showAboveCursor = true
+	s.menu.isTray = true
 	s.menu.onMenuOpen = s.parent.onMenuOpen
 	s.menu.onMenuClose = s.parent.onMenuClose
 }

@@ -1085,6 +1085,25 @@ func TrackPopupMenuEx(hMenu HMENU, fuFlags uint32, x, y int32, hWnd HWND, lptpm 
 	return ret != 0
 }
 
+// TrackPopupMenuExError is TrackPopupMenuEx that also returns the thread's
+// last error, read right after the call (0 on success).
+func TrackPopupMenuExError(hMenu HMENU, fuFlags uint32, x, y int32, hWnd HWND, lptpm *TPMPARAMS) (bool, uint32) {
+	ret, _, err := procTrackPopupMenuEx.Call(
+		hMenu,
+		uintptr(fuFlags),
+		uintptr(x),
+		uintptr(y),
+		hWnd,
+		uintptr(unsafe.Pointer(lptpm)))
+	if ret != 0 {
+		return true, 0
+	}
+	if errno, ok := err.(syscall.Errno); ok {
+		return false, uint32(errno)
+	}
+	return false, 0
+}
+
 func DrawMenuBar(hWnd HWND) bool {
 	ret, _, _ := procDrawMenuBar.Call(hWnd, 0, 0)
 	return ret != 0

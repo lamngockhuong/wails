@@ -663,6 +663,31 @@ func (a *App) warning(message string, args ...any) {
 	a.handleWarning(msg)
 }
 
+// warnAttrs logs a warning with slog key/value attributes, off the calling
+// thread like debug and info. A WarningHandler gets the message with the
+// attributes appended as key=value.
+func (a *App) warnAttrs(message string, args ...any) {
+	if handler := a.options.WarningHandler; handler != nil {
+		var b strings.Builder
+		b.WriteString(message)
+		for i := 0; i+1 < len(args); i += 2 {
+			fmt.Fprintf(&b, " %v=%v", args[i], args[i+1])
+		}
+		msg := b.String()
+		go func() {
+			defer handlePanic()
+			handler(msg)
+		}()
+		return
+	}
+	if a.Logger != nil {
+		go func() {
+			defer handlePanic()
+			a.Logger.Warn(message, args...)
+		}()
+	}
+}
+
 func (a *App) error(message string, args ...any) {
 	a.handleError(fmt.Errorf(message, args...))
 }
