@@ -83,7 +83,7 @@ func TestTrayMenuStillShowingWarns(t *testing.T) {
 	popup := newTrayPopup(t, "Item")
 	popup.isShowing.Store(true)
 	defer popup.isShowing.Store(false)
-	popup.shownAt.Store(time.Now().Add(-5 * time.Second).UnixNano())
+	popup.shownAt.Store(int64(trayClock() - 5*time.Second))
 
 	popup.ShowAt(10, 10)
 
@@ -104,7 +104,7 @@ func TestTrayMenuSecondMessageOfAClickIsNoWarn(t *testing.T) {
 	popup := newTrayPopup(t, "Item")
 	popup.isShowing.Store(true)
 	defer popup.isShowing.Store(false)
-	popup.shownAt.Store(time.Now().UnixNano())
+	popup.shownAt.Store(int64(trayClock()))
 
 	popup.ShowAt(10, 10)
 
@@ -208,6 +208,20 @@ func TestTrayLogCountsDropped(t *testing.T) {
 	got := trayLines(t, records)
 	if len(got) != 1 || got[0].attrs["dropped"] != uint64(2) {
 		t.Fatalf("got %+v, want dropped=2 on the next line", got)
+	}
+}
+
+// A line the logger no longer wants when it is written (debug turned off
+// meanwhile) leaves the dropped count for the next line written.
+func TestTrayLogKeepsDroppedForAWrittenLine(t *testing.T) {
+	records := withTrayLog(t, Options{}, slog.LevelInfo)
+	trayLines(t, records) // the queue is empty
+	trayLogDropped.Store(2)
+	writeTrayLog(trayLogEntry{app: globalApplication, at: time.Now(), level: slog.LevelDebug, msg: "tray probe"})
+	trayLog(slog.LevelWarn, "tray probe")
+	got := trayLines(t, records)
+	if len(got) != 1 || got[0].level != slog.LevelWarn || got[0].attrs["dropped"] != uint64(2) {
+		t.Fatalf("got %+v, want the Warn line with dropped=2", got)
 	}
 }
 

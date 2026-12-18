@@ -61,12 +61,10 @@ func trayLogLoop() {
 
 func writeTrayLog(e trayLogEntry) {
 	defer handlePanic()
-	if n := trayLogDropped.Swap(0); n > 0 {
-		e.args = append(append([]any(nil), e.args...), "dropped", n)
-	}
 	// A warning goes to the app's WarningHandler when it has one, as
 	// App.warning does, with the attributes appended as key=value.
 	if e.level == slog.LevelWarn && e.app.options.WarningHandler != nil {
+		withDropped(&e)
 		var b strings.Builder
 		b.WriteString(e.msg)
 		for i := 0; i+1 < len(e.args); i += 2 {
@@ -82,7 +80,24 @@ func writeTrayLog(e trayLogEntry) {
 	if !h.Enabled(context.Background(), e.level) {
 		return
 	}
+	withDropped(&e)
 	r := slog.NewRecord(e.at, e.level, e.msg, 0)
 	r.Add(e.args...)
 	_ = h.Handle(context.Background(), r)
 }
+
+// withDropped adds how many lines were dropped since the last one written
+// to e, which is about to be written: the count stays when a line is not.
+func withDropped(e *trayLogEntry) {
+	if n := trayLogDropped.Swap(0); n > 0 {
+		e.args = append(append([]any(nil), e.args...), "dropped", n)
+	}
+}
+
+// trayClockStart is the base of trayClock: durations from it keep Go's
+// monotonic clock reading, so a change of the wall clock changes nothing.
+var trayClockStart = time.Now()
+
+// trayClock is the time since trayClockStart, monotonic, in an int64 an
+// atomic can hold.
+func trayClock() time.Duration { return time.Since(trayClockStart) }

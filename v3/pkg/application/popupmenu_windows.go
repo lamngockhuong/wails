@@ -75,7 +75,7 @@ type Win32Menu struct {
 	// isTray marks the system tray's menu: only it writes the "tray" log
 	// lines, which say why a tray menu did not open.
 	isTray bool
-	// shownAt is when the showing menu was opened (UnixNano), for the line
+	// shownAt is when the showing menu was opened (trayClock), for the line
 	// written when another show is refused meanwhile.
 	shownAt atomic.Int64
 
@@ -355,7 +355,7 @@ func (p *Win32Menu) ShowAt(x int, y int) {
 			// menu's modal loop: only a menu showing for a while is a menu
 			// that did not open.
 			level := slog.LevelDebug
-			showing := time.Since(time.Unix(0, p.shownAt.Load()))
+			showing := trayClock() - time.Duration(p.shownAt.Load())
 			if showing >= trayStillShowingWarn {
 				level = slog.LevelWarn
 			}
@@ -363,7 +363,7 @@ func (p *Win32Menu) ShowAt(x int, y int) {
 		}
 		return
 	}
-	p.shownAt.Store(time.Now().UnixNano())
+	p.shownAt.Store(int64(trayClock()))
 	defer func() {
 		p.isShowing.Store(false)
 		if p.updatePending.Swap(false) {
