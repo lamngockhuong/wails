@@ -5,7 +5,6 @@ package application
 import (
 	"context"
 	"log/slog"
-	"strings"
 	"testing"
 	"time"
 )
@@ -13,17 +12,21 @@ import (
 // trayLogRecord is one record the tray lines wrote, with its attributes.
 type trayLogRecord struct {
 	level slog.Level
+	at    time.Time
 	msg   string
 	attrs map[string]any
 }
 
-type trayLogHandler struct{ records chan trayLogRecord }
+type trayLogHandler struct {
+	records chan trayLogRecord
+	level   slog.Level
+}
 
-func (h trayLogHandler) Enabled(context.Context, slog.Level) bool { return true }
-func (h trayLogHandler) WithAttrs([]slog.Attr) slog.Handler       { return h }
-func (h trayLogHandler) WithGroup(string) slog.Handler            { return h }
+func (h trayLogHandler) Enabled(_ context.Context, l slog.Level) bool { return l >= h.level }
+func (h trayLogHandler) WithAttrs([]slog.Attr) slog.Handler           { return h }
+func (h trayLogHandler) WithGroup(string) slog.Handler                { return h }
 func (h trayLogHandler) Handle(_ context.Context, r slog.Record) error {
-	rec := trayLogRecord{level: r.Level, msg: r.Message, attrs: map[string]any{}}
+	rec := trayLogRecord{level: r.Level, at: r.Time, msg: r.Message, attrs: map[string]any{}}
 	r.Attrs(func(a slog.Attr) bool {
 		rec.attrs[a.Key] = a.Value.Any()
 		return true
@@ -32,64 +35,94 @@ func (h trayLogHandler) Handle(_ context.Context, r slog.Record) error {
 	return nil
 }
 
-// withTrayLog makes globalApplication an app whose logger sends every record
-// to the returned channel (the lines are written from goroutines).
-func withTrayLog(t *testing.T, opts Options) chan trayLogRecord {
+// withTrayLog makes globalApplication an app whose logger, down to level,
+// sends every record to the returned channel.
+func withTrayLog(t *testing.T, opts Options, level slog.Level) chan trayLogRecord {
 	t.Helper()
-	records := make(chan trayLogRecord, 16)
+	records := make(chan trayLogRecord, 64)
 	previous := globalApplication
-	globalApplication = &App{options: opts, Logger: slog.New(trayLogHandler{records})}
+	globalApplication = &App{options: opts, Logger: slog.New(trayLogHandler{records, level})}
 	t.Cleanup(func() { globalApplication = previous })
 	return records
 }
 
-func nextTrayRecord(t *testing.T, records chan trayLogRecord) trayLogRecord {
+// trayLines returns every tray line written before a sentinel queued now:
+// the lines are written in order by one goroutine, so nothing written
+// before the sentinel comes after it.
+func trayLines(t *testing.T, records chan trayLogRecord) []trayLogRecord {
 	t.Helper()
-	select {
-	case rec := <-records:
-		return rec
-	case <-time.After(5 * time.Second):
-		t.Fatal("no log record written")
+	trayLog(slog.LevelError, "tray sentinel")
+	var got []trayLogRecord
+	for {
+		select {
+		case rec := <-records:
+			if rec.msg == "tray sentinel" {
+				return got
+			}
+			got = append(got, rec)
+		case <-time.After(5 * time.Second):
+			t.Fatal("the sentinel was never written")
+		}
 	}
-	return trayLogRecord{}
 }
 
-func noTrayRecord(t *testing.T, records chan trayLogRecord) {
+func newTrayPopup(t *testing.T, label string) *Win32Menu {
 	t.Helper()
-	select {
-	case rec := <-records:
-		t.Fatalf("unexpected log record %q", rec.msg)
-	case <-time.After(200 * time.Millisecond):
-	}
-}
-
-// A tray menu asked to show while one is still showing says so at Warn,
-// once, and opens nothing.
-func TestTrayMenuStillShowingWarns(t *testing.T) {
-	records := withTrayLog(t, Options{})
 	menu := NewMenu()
-	menu.Add("Item")
+	menu.Add(label)
 	popup := NewPopupMenu(0, menu)
-	defer popup.Destroy()
+	t.Cleanup(popup.Destroy)
 	popup.isTray = true
+	return popup
+}
+
+// A tray menu asked to show while one has been showing for a while says
+// so at Warn, with how long, and opens nothing.
+func TestTrayMenuStillShowingWarns(t *testing.T) {
+	records := withTrayLog(t, Options{}, slog.LevelInfo)
+	popup := newTrayPopup(t, "Item")
 	popup.isShowing.Store(true)
 	defer popup.isShowing.Store(false)
+	popup.shownAt.Store(time.Now().Add(-5 * time.Second).UnixNano())
 
 	popup.ShowAt(10, 10)
 
-	rec := nextTrayRecord(t, records)
-	if rec.level != slog.LevelWarn || rec.msg != "tray menu not shown: one is still showing" {
-		t.Fatalf("got %v %q, want the Warn line", rec.level, rec.msg)
+	got := trayLines(t, records)
+	if len(got) != 1 || got[0].level != slog.LevelWarn || got[0].msg != "tray menu not shown: one is still showing" {
+		t.Fatalf("got %+v, want one Warn line", got)
 	}
-	if len(rec.attrs) != 0 {
-		t.Fatalf("attributes %v, want none", rec.attrs)
+	if ms, ok := got[0].attrs["ms"].(int64); !ok || ms < 5000 || len(got[0].attrs) != 1 {
+		t.Fatalf("attributes %v, want only ms >= 5000", got[0].attrs)
 	}
-	noTrayRecord(t, records)
+}
+
+// The WM_CONTEXTMENU that follows a right click's WM_RBUTTONUP reaches
+// ShowAt while the menu that click opened has just started: a Debug line,
+// not a Warn, so a working right click leaves no warning.
+func TestTrayMenuSecondMessageOfAClickIsNoWarn(t *testing.T) {
+	records := withTrayLog(t, Options{}, slog.LevelInfo)
+	popup := newTrayPopup(t, "Item")
+	popup.isShowing.Store(true)
+	defer popup.isShowing.Store(false)
+	popup.shownAt.Store(time.Now().UnixNano())
+
+	popup.ShowAt(10, 10)
+
+	if got := trayLines(t, records); len(got) != 0 {
+		t.Fatalf("got %+v, want nothing with debug off", got)
+	}
+
+	records = withTrayLog(t, Options{}, slog.LevelDebug)
+	popup.ShowAt(10, 10)
+	got := trayLines(t, records)
+	if len(got) != 1 || got[0].level != slog.LevelDebug || got[0].msg != "tray menu not shown: one is still showing" {
+		t.Fatalf("got %+v, want one Debug line with debug on", got)
+	}
 }
 
 // Another popup menu (a window's context menu) writes no tray line.
 func TestPopupMenuNotTrayWritesNoTrayLine(t *testing.T) {
-	records := withTrayLog(t, Options{})
+	records := withTrayLog(t, Options{}, slog.LevelDebug)
 	menu := NewMenu()
 	menu.Add("Item")
 	popup := NewPopupMenu(0, menu)
@@ -100,38 +133,34 @@ func TestPopupMenuNotTrayWritesNoTrayLine(t *testing.T) {
 	popup.ShowAt(10, 10)
 	popup.ProcessCommand(MenuItemMsgID + 1)
 
-	noTrayRecord(t, records)
+	if got := trayLines(t, records); len(got) != 0 {
+		t.Fatalf("got %+v, want no tray line", got)
+	}
 }
 
 // TrackPopupMenuEx failing (here: no owner window) is a Warn with the
-// thread's last error, after the Debug line on SetForegroundWindow.
+// thread's last error, after the Debug line on SetForegroundWindow, in that
+// order and with the times they were made.
 func TestTrayMenuTrackFailureWarns(t *testing.T) {
-	records := withTrayLog(t, Options{})
-	menu := NewMenu()
-	menu.Add("Item")
-	popup := NewPopupMenu(0, menu)
-	defer popup.Destroy()
-	popup.isTray = true
+	records := withTrayLog(t, Options{}, slog.LevelDebug)
+	popup := newTrayPopup(t, "Item")
 
+	before := time.Now()
 	popup.ShowAt(10, 10)
+	after := time.Now()
 
-	var warn trayLogRecord
-	for i := 0; i < 2; i++ {
-		rec := nextTrayRecord(t, records)
-		if !strings.HasPrefix(rec.msg, "tray") {
-			t.Fatalf("message %q does not start with tray", rec.msg)
-		}
-		if rec.level == slog.LevelWarn {
-			warn = rec
-		} else if rec.msg != "tray menu foreground" {
-			t.Fatalf("unexpected Debug line %q", rec.msg)
-		}
+	got := trayLines(t, records)
+	if len(got) != 2 || got[0].msg != "tray menu foreground" || got[1].msg != "tray menu: TrackPopupMenuEx failed" ||
+		got[1].level != slog.LevelWarn {
+		t.Fatalf("got %+v, want the foreground line then the Warn line", got)
 	}
-	if warn.msg != "tray menu: TrackPopupMenuEx failed" {
-		t.Fatalf("Warn line %q, want the TrackPopupMenuEx one", warn.msg)
+	if code, ok := got[1].attrs["error"].(uint64); !ok || code == 0 {
+		t.Fatalf("error attribute %#v, want a nonzero last error", got[1].attrs["error"])
 	}
-	if code, ok := warn.attrs["error"].(uint64); !ok || code == 0 {
-		t.Fatalf("error attribute %#v, want a nonzero last error", warn.attrs["error"])
+	for _, rec := range got {
+		if rec.at.Before(before) || rec.at.After(after) {
+			t.Fatalf("%q written at %v, not while ShowAt ran", rec.msg, rec.at)
+		}
 	}
 	if popup.isShowing.Load() {
 		t.Fatal("isShowing still set after the failed show")
@@ -140,35 +169,59 @@ func TestTrayMenuTrackFailureWarns(t *testing.T) {
 
 // A command coming back from the tray menu is traced, with no row's label.
 func TestTrayMenuCommandTraced(t *testing.T) {
-	records := withTrayLog(t, Options{})
-	menu := NewMenu()
-	menu.Add("Secret label")
-	popup := NewPopupMenu(0, menu)
-	defer popup.Destroy()
-	popup.isTray = true
+	records := withTrayLog(t, Options{}, slog.LevelDebug)
+	popup := newTrayPopup(t, "Secret label")
 
-	for _, tc := range []struct {
-		id    int
-		known bool
-	}{{MenuItemMsgID + 1, true}, {MenuItemMsgID + 99, false}} {
-		popup.ProcessCommand(tc.id)
-		rec := nextTrayRecord(t, records)
-		if rec.level != slog.LevelDebug || rec.msg != "tray menu command" || rec.attrs["known"] != tc.known {
-			t.Fatalf("got %v %q %v, want Debug tray menu command known=%v", rec.level, rec.msg, rec.attrs, tc.known)
-		}
-		if len(rec.attrs) != 1 {
-			t.Fatalf("attributes %v, want only known", rec.attrs)
+	popup.ProcessCommand(MenuItemMsgID + 1)
+	popup.ProcessCommand(MenuItemMsgID + 99)
+
+	got := trayLines(t, records)
+	if len(got) != 2 {
+		t.Fatalf("got %+v, want two lines", got)
+	}
+	for i, known := range []bool{true, false} {
+		rec := got[i]
+		if rec.level != slog.LevelDebug || rec.msg != "tray menu command" || rec.attrs["known"] != known || len(rec.attrs) != 1 {
+			t.Fatalf("got %v %q %v, want Debug tray menu command known=%v only", rec.level, rec.msg, rec.attrs, known)
 		}
 	}
 }
 
-// An app's WarningHandler gets the warning with its attributes as key=value.
-func TestWarnAttrsWarningHandler(t *testing.T) {
-	got := make(chan string, 1)
-	records := withTrayLog(t, Options{WarningHandler: func(msg string) { got <- msg }})
+// With debug off a Debug tray line is skipped before it is queued.
+func TestTrayLogSkipsDebugWhenOff(t *testing.T) {
+	records := withTrayLog(t, Options{}, slog.LevelInfo)
+	popup := newTrayPopup(t, "Item")
 
-	globalApplication.warnAttrs("tray menu: TrackPopupMenuEx failed", "error", uint32(1400))
+	popup.ProcessCommand(MenuItemMsgID + 1)
 
+	if got := trayLines(t, records); len(got) != 0 {
+		t.Fatalf("got %+v, want nothing", got)
+	}
+}
+
+// A full queue drops lines, and the next line written says how many.
+func TestTrayLogCountsDropped(t *testing.T) {
+	records := withTrayLog(t, Options{}, slog.LevelDebug)
+	trayLines(t, records) // the queue is empty
+	trayLogDropped.Store(2)
+	trayLog(slog.LevelDebug, "tray probe")
+	got := trayLines(t, records)
+	if len(got) != 1 || got[0].attrs["dropped"] != uint64(2) {
+		t.Fatalf("got %+v, want dropped=2 on the next line", got)
+	}
+}
+
+// An app's WarningHandler gets a tray warning with its attributes as
+// key=value; its logger gets nothing.
+func TestTrayLogWarningHandler(t *testing.T) {
+	got := make(chan string, 4)
+	records := withTrayLog(t, Options{WarningHandler: func(msg string) { got <- msg }}, slog.LevelDebug)
+
+	trayLog(slog.LevelWarn, "tray menu: TrackPopupMenuEx failed", "error", uint32(1400))
+
+	if lines := trayLines(t, records); len(lines) != 0 {
+		t.Fatalf("the logger got %+v", lines)
+	}
 	select {
 	case msg := <-got:
 		if msg != "tray menu: TrackPopupMenuEx failed error=1400" {
@@ -177,5 +230,4 @@ func TestWarnAttrsWarningHandler(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("WarningHandler not called")
 	}
-	noTrayRecord(t, records)
 }

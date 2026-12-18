@@ -4,6 +4,7 @@ package application
 
 import (
 	"fmt"
+	"log/slog"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -15,6 +16,10 @@ import (
 const (
 	MenuItemMsgID = w32.WM_APP + 1024
 )
+
+// trayStillShowingWarn is how long a tray menu must have been showing for a
+// refused show to be a Warn rather than the second message of one click.
+const trayStillShowingWarn = time.Second
 
 type RadioGroupMember struct {
 	ID       int
@@ -70,6 +75,9 @@ type Win32Menu struct {
 	// isTray marks the system tray's menu: only it writes the "tray" log
 	// lines, which say why a tray menu did not open.
 	isTray bool
+	// shownAt is when the showing menu was opened (UnixNano), for the line
+	// written when another show is refused meanwhile.
+	shownAt atomic.Int64
 
 	// bitmaps tracks HBITMAP handles allocated by SetMenuIcons during
 	// buildMenu so they can be released when the menu is rebuilt or
@@ -342,10 +350,20 @@ func (p *Win32Menu) ShowAt(x int, y int) {
 	// calling it while another popup is showing causes "TrackPopupMenu failed"
 	if !p.isShowing.CompareAndSwap(false, true) {
 		if p.isTray {
-			globalApplication.warnAttrs("tray menu not shown: one is still showing")
+			// A right click on a NOTIFYICON_VERSION_4 icon brings WM_RBUTTONUP
+			// and then WM_CONTEXTMENU, which reaches this inside the first
+			// menu's modal loop: only a menu showing for a while is a menu
+			// that did not open.
+			level := slog.LevelDebug
+			showing := time.Since(time.Unix(0, p.shownAt.Load()))
+			if showing >= trayStillShowingWarn {
+				level = slog.LevelWarn
+			}
+			trayLog(level, "tray menu not shown: one is still showing", "ms", showing.Milliseconds())
 		}
 		return
 	}
+	p.shownAt.Store(time.Now().UnixNano())
 	defer func() {
 		p.isShowing.Store(false)
 		if p.updatePending.Swap(false) {
@@ -359,7 +377,7 @@ func (p *Win32Menu) ShowAt(x int, y int) {
 
 	foreground := w32.SetForegroundWindow(p.parent) != 0
 	if p.isTray {
-		globalApplication.debug("tray menu foreground", "ok", foreground)
+		trayLog(slog.LevelDebug, "tray menu foreground", "ok", foreground)
 	}
 
 	if p.onMenuOpen != nil {
@@ -398,7 +416,7 @@ func (p *Win32Menu) ShowAt(x int, y int) {
 		// TrackPopupMenuEx can fail if called during menu transitions or rapid clicks.
 		// This is not fatal - just skip this menu display attempt.
 		if p.isTray {
-			globalApplication.warnAttrs("tray menu: TrackPopupMenuEx failed", "error", lastError)
+			trayLog(slog.LevelWarn, "tray menu: TrackPopupMenuEx failed", "error", lastError)
 		} else {
 			globalApplication.debug("TrackPopupMenu failed - menu may already be showing")
 		}
@@ -407,7 +425,7 @@ func (p *Win32Menu) ShowAt(x int, y int) {
 	if p.isTray {
 		// A chosen row's WM_COMMAND is already posted: "tray menu command"
 		// follows this line when one came back.
-		globalApplication.debug("tray menu closed", "ms", time.Since(start).Milliseconds())
+		trayLog(slog.LevelDebug, "tray menu closed", "ms", time.Since(start).Milliseconds())
 	}
 
 	if p.onMenuClose != nil {
@@ -437,7 +455,7 @@ func (p *Win32Menu) ShowAtCursor() {
 func (p *Win32Menu) ProcessCommand(cmdMsgID int) bool {
 	item := p.menuMapping[cmdMsgID]
 	if p.isTray {
-		globalApplication.debug("tray menu command", "known", item != nil)
+		trayLog(slog.LevelDebug, "tray menu command", "known", item != nil)
 	}
 	if item == nil {
 		return false

@@ -5,6 +5,7 @@ package application
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 	"syscall"
 	"unsafe"
 
@@ -51,7 +52,7 @@ func (s *windowsSystemTray) releaseIcon(handle w32.HICON, owned bool, keep ...w3
 
 func (s *windowsSystemTray) openMenu() {
 	if s.menu == nil {
-		globalApplication.debug("tray menu not shown: no menu")
+		trayLog(slog.LevelDebug, "tray menu not shown: no menu")
 		return
 	}
 	// Get the system tray bounds
@@ -65,16 +66,16 @@ func (s *windowsSystemTray) openMenu() {
 		}
 		x, y, ok := w32.GetCursorPos()
 		if !ok {
-			globalApplication.warnAttrs("tray menu: no position", "error", err)
+			trayLog(slog.LevelWarn, "tray menu: no position", "error", err)
 			return
 		}
-		globalApplication.debug("tray menu position", "source", "cursor", "error", err)
+		trayLog(slog.LevelDebug, "tray menu position", "source", "cursor", "error", err)
 		s.menu.ShowAt(x, y)
 		return
 	}
 
 	// Show the menu at the tray bounds
-	globalApplication.debug("tray menu position", "source", "icon")
+	trayLog(slog.LevelDebug, "tray menu position", "source", "icon")
 	s.menu.ShowAt(trayBounds.X, trayBounds.Y)
 }
 
@@ -469,8 +470,10 @@ func (s *windowsSystemTray) wndProc(msg uint32, wParam, lParam uintptr) uintptr 
 	switch msg {
 	case wmUserSystray:
 		msg := lParam & 0xffff
-		if msg != w32.WM_MOUSEMOVE {
-			globalApplication.debug("tray event", "event", fmt.Sprintf("0x%x", msg))
+		// Not the pointer moving or resting over the icon: only what may open
+		// a menu or a window.
+		if msg != w32.WM_MOUSEMOVE && msg != w32.NIN_POPUPOPEN && msg != w32.NIN_POPUPCLOSE {
+			trayLog(slog.LevelDebug, "tray event", "event", fmt.Sprintf("0x%x", msg))
 		}
 		switch msg {
 		case w32.WM_LBUTTONUP:
@@ -484,7 +487,7 @@ func (s *windowsSystemTray) wndProc(msg uint32, wParam, lParam uintptr) uintptr 
 			if s.parent.rightClickHandler != nil {
 				s.parent.rightClickHandler()
 			} else {
-				globalApplication.debug("tray menu not shown: no right click handler")
+				trayLog(slog.LevelDebug, "tray menu not shown: no right click handler")
 			}
 		case w32.WM_LBUTTONDBLCLK:
 			if s.parent.doubleClickHandler != nil {
