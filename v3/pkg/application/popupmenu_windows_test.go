@@ -172,8 +172,8 @@ func TestTrayMenuCommandTraced(t *testing.T) {
 	records := withTrayLog(t, Options{}, slog.LevelDebug)
 	popup := newTrayPopup(t, "Secret label")
 
-	popup.ProcessCommand(MenuItemMsgID + 1)
-	popup.ProcessCommand(MenuItemMsgID + 99)
+	popup.ProcessCommand(commandIDOf(popup, popup.menuData.items[0]))
+	popup.ProcessCommand(MenuItemMsgID) // never handed out
 
 	got := trayLines(t, records)
 	if len(got) != 2 {
