@@ -563,7 +563,7 @@ func (wn *windowsNotifier) buildToastXML(options NotificationOptions, category *
 	if err != nil {
 		return "", fmt.Errorf("failed to marshal toast xml: %w", err)
 	}
-	return xml.Header + string(body), nil
+	return xml.Header + escapeNonBMP(string(body)), nil
 }
 
 // encodePayload combines an action ID and user data into a single encoded string
